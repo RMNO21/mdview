@@ -894,6 +894,13 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
 
     def on_print(self, _btn):
         op = WebKit2.PrintOperation.new(self.webview)
+        settings = Gtk.PrintSettings()
+        base_name = os.path.splitext(os.path.basename(self.file_path))[0]
+        out_pdf = os.path.join(os.path.dirname(self.file_path), f"{base_name}.pdf")
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_BASENAME, base_name)
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, GLib.filename_to_uri(out_pdf))
+        op.set_print_settings(settings)
         op.run_dialog(self)
 
     def on_edit(self, _btn):
