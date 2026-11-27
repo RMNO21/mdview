@@ -17,7 +17,7 @@ Double-click any `.md` file in your file manager and read it immediately — no 
 - **Offline Mermaid Diagrams**: Renders ` ```mermaid ` flowcharts, sequence diagrams, and graphs.
 - **Syntax-Highlighted Code Blocks**: Powered by **Pygments** with one-click **Copy** buttons.
 - **Smart RTL / LTR Support**: Automatic per-block text direction with isolated LTR math/code, plus a toolbar `Auto / RTL / LTR` toggle.
-- **Themes & Reading Width**: Cycle `Auto / Light / Dark / Sepia` themes and `Normal / Wide` reading width.
+- **Themes & Responsive Width**: Cycle `Auto / Light / Dark / Sepia` themes with a compact icon button; reading width adapts automatically to the window size.
 - **In-Document Search & Image Lightbox**: Find text with `Ctrl+F` and click any image to zoom in.
 - **Drag & Drop & External Links**: Drop `.md` files directly onto the window; external links open in your default browser.
 - **Editor Picker & Live Auto-Reload**: Choose your preferred editor from the `Edit` menu and see changes live on save.

@@ -362,12 +362,8 @@ body {
   line-height: 1.75;
 }
 main {
-  max-width: 900px;
+  max-width: clamp(680px, 84vw, 1320px);
   margin: 0 auto;
-  transition: max-width 0.15s ease;
-}
-main.wide {
-  max-width: 1320px;
 }
 h1, h2, h3, h4, h5, h6 {
   margin-top: 1.4em;
@@ -635,19 +631,13 @@ function setDocDirection(mode) {{
     }});
   }}
 }}
-function setThemeMode(mode) {{
-  if (mode === 'auto') {{
+function setThemeMode(mode) {
+  if (mode === 'auto') {
     document.documentElement.removeAttribute('data-theme');
-  }} else {{
+  } else {
     document.documentElement.setAttribute('data-theme', mode);
-  }}
-}}
-function setWideMode(wide) {{
-  var root = document.getElementById('doc-root');
-  if (!root) return;
-  if (wide) root.classList.add('wide');
-  else root.classList.remove('wide');
-}}
+  }
+}
 function closeLightbox() {{
   var lb = document.getElementById('lightbox');
   if (lb) lb.classList.remove('open');
@@ -684,14 +674,24 @@ def detect_available_editors():
 
 class MarkdownViewerWindow(Gtk.ApplicationWindow):
     DIR_MODES = ("auto", "rtl", "ltr")
+    DIR_ICONS = {
+        "auto": "format-justify-fill-symbolic",
+        "rtl": "format-text-direction-rtl-symbolic",
+        "ltr": "format-text-direction-ltr-symbolic",
+    }
     THEME_MODES = ("auto", "light", "dark", "sepia")
+    THEME_ICONS = {
+        "auto": "night-light-symbolic",
+        "light": "weather-clear-symbolic",
+        "dark": "weather-clear-night-symbolic",
+        "sepia": "weather-few-clouds-symbolic",
+    }
 
     def __init__(self, app, file_path):
         super().__init__(application=app)
         self.file_path = os.path.abspath(file_path)
         self.dir_index = 0
         self.theme_index = 0
-        self.wide_mode = False
         self.editors = detect_available_editors()
         self.selected_editor = self.editors[0]
         self.monitor = None
@@ -701,7 +701,23 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         self.header.set_show_close_button(True)
         self.set_titlebar(self.header)
 
-        # Edit split button + editor selector popover
+        # Left side: Find, Theme icon, Direction icon
+        find_btn = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.BUTTON)
+        find_btn.set_tooltip_text("Find in document (Ctrl+F)")
+        find_btn.connect("clicked", lambda *_: self.toggle_search(True))
+        self.header.pack_start(find_btn)
+
+        self.theme_btn = Gtk.Button.new_from_icon_name(self.THEME_ICONS["auto"], Gtk.IconSize.BUTTON)
+        self.theme_btn.set_tooltip_text("Theme: Auto (Auto / Light / Dark / Sepia)")
+        self.theme_btn.connect("clicked", self.on_toggle_theme)
+        self.header.pack_start(self.theme_btn)
+
+        self.dir_btn = Gtk.Button.new_from_icon_name(self.DIR_ICONS["auto"], Gtk.IconSize.BUTTON)
+        self.dir_btn.set_tooltip_text("Text direction: Auto (Auto / RTL / LTR)")
+        self.dir_btn.connect("clicked", self.on_toggle_dir)
+        self.header.pack_start(self.dir_btn)
+
+        # Right side: Edit split button, Print, Zoom
         edit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         edit_box.get_style_context().add_class("linked")
         edit_btn = Gtk.Button(label="Edit")
@@ -725,31 +741,11 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         edit_box.pack_start(editor_menu_btn, False, False, 0)
         self.header.pack_end(edit_box)
 
-        # Direction toggle
-        self.dir_btn = Gtk.Button(label="Auto")
-        self.dir_btn.set_tooltip_text("Text direction: Auto / RTL / LTR")
-        self.dir_btn.connect("clicked", self.on_toggle_dir)
-        self.header.pack_end(self.dir_btn)
-
-        # Theme toggle
-        self.theme_btn = Gtk.Button(label="Theme")
-        self.theme_btn.set_tooltip_text("Color theme: Auto / Light / Dark / Sepia")
-        self.theme_btn.connect("clicked", self.on_toggle_theme)
-        self.header.pack_end(self.theme_btn)
-
-        # Wide toggle
-        self.wide_btn = Gtk.ToggleButton(label="Wide")
-        self.wide_btn.set_tooltip_text("Toggle wide reading width")
-        self.wide_btn.connect("toggled", self.on_toggle_wide)
-        self.header.pack_end(self.wide_btn)
-
-        # Print
         print_btn = Gtk.Button.new_from_icon_name("printer-symbolic", Gtk.IconSize.BUTTON)
         print_btn.set_tooltip_text("Print / Export PDF (Ctrl+P)")
         print_btn.connect("clicked", self.on_print)
         self.header.pack_end(print_btn)
 
-        # Zoom
         zoom_in = Gtk.Button.new_from_icon_name("zoom-in-symbolic", Gtk.IconSize.BUTTON)
         zoom_in.set_tooltip_text("Zoom in (Ctrl++)")
         zoom_in.connect("clicked", lambda *_: self.adjust_zoom(0.1))
@@ -759,12 +755,6 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         zoom_out.set_tooltip_text("Zoom out (Ctrl+-)")
         zoom_out.connect("clicked", lambda *_: self.adjust_zoom(-0.1))
         self.header.pack_end(zoom_out)
-
-        # Find button
-        find_btn = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.BUTTON)
-        find_btn.set_tooltip_text("Find in document (Ctrl+F)")
-        find_btn.connect("clicked", lambda *_: self.toggle_search(True))
-        self.header.pack_start(find_btn)
 
         # Layout: SearchBar + WebView
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -842,8 +832,6 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
                 self.webview.evaluate_javascript(
                     f"setThemeMode('{self.THEME_MODES[self.theme_index]}');", -1, None, None, None, None
                 )
-            if self.wide_mode:
-                self.webview.evaluate_javascript("setWideMode(true);", -1, None, None, None, None)
 
     def on_decide_policy(self, _view, decision, decision_type):
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
@@ -880,19 +868,16 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
     def on_toggle_dir(self, _btn):
         self.dir_index = (self.dir_index + 1) % len(self.DIR_MODES)
         mode = self.DIR_MODES[self.dir_index]
-        self.dir_btn.set_label(mode.upper() if mode != "auto" else "Auto")
+        self.dir_btn.set_image(Gtk.Image.new_from_icon_name(self.DIR_ICONS[mode], Gtk.IconSize.BUTTON))
+        self.dir_btn.set_tooltip_text(f"Text direction: {mode.upper()} (Auto / RTL / LTR)")
         self.webview.evaluate_javascript(f"setDocDirection('{mode}');", -1, None, None, None, None)
 
     def on_toggle_theme(self, _btn):
         self.theme_index = (self.theme_index + 1) % len(self.THEME_MODES)
         mode = self.THEME_MODES[self.theme_index]
-        self.theme_btn.set_label("Theme" if mode == "auto" else mode.title())
+        self.theme_btn.set_image(Gtk.Image.new_from_icon_name(self.THEME_ICONS[mode], Gtk.IconSize.BUTTON))
+        self.theme_btn.set_tooltip_text(f"Theme: {mode.title()} (Auto / Light / Dark / Sepia)")
         self.webview.evaluate_javascript(f"setThemeMode('{mode}');", -1, None, None, None, None)
-
-    def on_toggle_wide(self, btn):
-        self.wide_mode = btn.get_active()
-        js_val = "true" if self.wide_mode else "false"
-        self.webview.evaluate_javascript(f"setWideMode({js_val});", -1, None, None, None, None)
 
     def on_select_editor(self, _btn, editor_tuple, popover):
         self.selected_editor = editor_tuple
