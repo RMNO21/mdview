@@ -11,14 +11,28 @@ Double-click any `.md` file in your file manager and read it immediately — no 
 - **Instant Single-Pane Reading**: Launches in under a second in a clean native GTK window.
 - **Full Markdown & GFM Support**: Headings, tables, strikethrough (`~~text~~`), task lists (`- [x]` / `- [ ]`), autolinks, blockquotes, and footnotes (`[^1]`).
 - **GitHub-Style Alerts**: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, and `> [!CAUTION]`.
-- **Highlight & Frontmatter**: Supports `==highlighted text==` and collapsible YAML frontmatter metadata.
+- **Highlight, Sub/Superscript & Emojis**: Supports `==highlighted text==`, `H~2~O`, `X^2^`, `:rocket:` shortcodes, and collapsible YAML frontmatter metadata.
+- **CSV Table Viewer**: Open `.csv` files directly as clean formatted tables.
 - **Offline LaTeX Math**: Renders inline (`$...$`, `\(...\)`) and display (`$$...$$`, `\[...\]`) math equations with **KaTeX**.
 - **Offline Mermaid Diagrams**: Renders ` ```mermaid ` flowcharts, sequence diagrams, and graphs.
 - **Syntax-Highlighted Code Blocks**: Powered by **Pygments** with one-click **Copy** buttons.
-- **Mixed LTR / RTL Support**: Automatic per-block text direction (`dir="auto"`) with isolated LTR math and code blocks.
-- **System Light / Dark Mode**: Automatically adapts to your desktop theme.
-- **Live Auto-Reload**: Automatically refreshes when the file is modified on disk.
-- **Toolbar Controls**: Zoom in/out, Print / Export to PDF, and an **Edit** button to open the file in your text editor.
+- **Smart RTL / LTR Support**: Automatic per-block text direction with isolated LTR math/code, plus a toolbar `Auto / RTL / LTR` toggle.
+- **Themes & Reading Width**: Cycle `Auto / Light / Dark / Sepia` themes and `Normal / Wide` reading width.
+- **In-Document Search & Image Lightbox**: Find text with `Ctrl+F` and click any image to zoom in.
+- **Drag & Drop & External Links**: Drop `.md` files directly onto the window; external links open in your default browser.
+- **Editor Picker & Live Auto-Reload**: Choose your preferred editor from the `Edit` menu and see changes live on save.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+F` | Find in document |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
+| `Ctrl+P` | Print / Export PDF |
+| `Ctrl+E` | Open in selected editor |
+| `Ctrl+O` | Open file |
+| `Ctrl+Q` | Close window |
+| `Esc` | Close search bar / image lightbox |
 
 ## Quick Install
 
