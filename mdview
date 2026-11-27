@@ -21,6 +21,10 @@ from pygments.lexers import get_lexer_by_name, TextLexer  # noqa: E402
 from pygments.util import ClassNotFound  # noqa: E402
 
 
+RTL_RE = re.compile(r"[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+LTR_RE = re.compile(r"[A-Za-z]")
+
+
 def find_asset_dir(subpath, check_file):
     patterns = [
         os.path.expanduser(f"~/.local/share/mdview/assets/{subpath}"),
@@ -153,6 +157,71 @@ def process_footnotes(text):
     return text, fn_html
 
 
+def detect_text_dir(inner_html):
+    """Detect whether a block's prose is RTL or LTR, ignoring inline code, math, and short labels like (a)."""
+    cleaned = re.sub(r"<code\b[^>]*>[\s\S]*?</code>", " ", inner_html)
+    cleaned = re.sub(r"@@MATH_TOKEN_\d+@@", " ", cleaned)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = html.unescape(cleaned)
+    # Strip leading item labels like (a), (ii), 1., etc.
+    cleaned = re.sub(r"^\s*(?:\([a-zA-Z0-9]+\)|[0-9]+[.)])\s*", "", cleaned)
+
+    rtl_count = len(RTL_RE.findall(cleaned))
+    if rtl_count == 0:
+        return "ltr"
+    ltr_count = len(LTR_RE.findall(cleaned))
+    # Technical RTL prose often embeds English terms; >= 2 RTL chars with meaningful presence indicates RTL
+    if rtl_count >= 2 and (rtl_count >= ltr_count * 0.25 or ltr_count == 0):
+        return "rtl"
+    return "rtl" if rtl_count > ltr_count else "ltr"
+
+
+def apply_smart_direction(rendered):
+    """Assign smart dir='rtl'/'ltr' to each block and align lists/tables by majority child direction."""
+    def tag_block(m):
+        tag, attrs, inner, close = m.group(1), m.group(2), m.group(3), m.group(4)
+        if "dir=" in attrs:
+            return m.group(0)
+        direction = detect_text_dir(inner)
+        return f'<{tag}{attrs} dir="{direction}">{inner}{close}'
+
+    for tag in ("h1", "h2", "h3", "h4", "h5", "h6", "p", "td", "th"):
+        rendered = re.sub(
+            rf"<({tag})(\b[^>]*)>([\s\S]*?)(</{tag}>)",
+            tag_block,
+            rendered,
+        )
+
+    # Tag <li> elements (innermost first works well for flat/nested)
+    rendered = re.sub(
+        r"<(li)(\b[^>]*)>((?:(?!</?li\b).)*?)(</li>)",
+        tag_block,
+        rendered,
+        flags=re.DOTALL,
+    )
+
+    # Set dir on <ul>, <ol>, <blockquote>, <table> based on majority of children
+    def tag_container(m):
+        tag, attrs, inner, close = m.group(1), m.group(2), m.group(3), m.group(4)
+        if "dir=" in attrs:
+            return m.group(0)
+        rtl_hits = len(re.findall(r'dir="rtl"', inner))
+        ltr_hits = len(re.findall(r'dir="ltr"', inner))
+        if rtl_hits == 0 and ltr_hits == 0:
+            direction = detect_text_dir(inner)
+        else:
+            direction = "rtl" if rtl_hits > ltr_hits else "ltr"
+        return f'<{tag}{attrs} dir="{direction}">{inner}{close}'
+
+    for tag in ("blockquote", "ul", "ol", "table"):
+        rendered = re.sub(
+            rf"<({tag})(\b[^>]*)>([\s\S]*?)(</{tag}>)",
+            tag_container,
+            rendered,
+        )
+    return rendered
+
+
 def postprocess_html(rendered):
     rendered = re.sub(
         r"<li>(\s*)\[ \]\s+",
@@ -174,7 +243,7 @@ def postprocess_html(rendered):
         kind = m.group(1).lower()
         title = m.group(1).title()
         rest = m.group(2).strip()
-        return f'<blockquote class="alert alert-{kind}"><p class="alert-title">{title}</p><p>{rest}'
+        return f'<blockquote class="alert alert-{kind}" dir="ltr"><p class="alert-title" dir="ltr">{title}</p><p>{rest}'
 
     rendered = re.sub(
         r"<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*/?>|\s)*([\s\S]*?)",
@@ -182,12 +251,7 @@ def postprocess_html(rendered):
         rendered,
     )
 
-    # Apply dir="auto" per block element so mixed LTR/RTL documents align each block naturally
-    rendered = re.sub(
-        r"<(h[1-6]|p|li|blockquote|td|th)(\b[^>]*)>",
-        lambda m: m.group(0) if "dir=" in m.group(2) else f'<{m.group(1)}{m.group(2)} dir="auto">',
-        rendered,
-    )
+    rendered = apply_smart_direction(rendered)
     return rendered
 
 
@@ -237,9 +301,9 @@ body {
   padding: 28px 24px 64px;
   background: var(--bg);
   color: var(--fg);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Ubuntu", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Vazirmatn", "Ubuntu", sans-serif;
   font-size: 16px;
-  line-height: 1.7;
+  line-height: 1.75;
 }
 main {
   max-width: 900px;
@@ -257,6 +321,10 @@ h3 { font-size: 1.2em; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 mark { background: var(--mark-bg); color: inherit; padding: 0.05em 0.25em; border-radius: 3px; }
+[dir="rtl"] { text-align: right; }
+[dir="ltr"] { text-align: left; }
+ul[dir="rtl"], ol[dir="rtl"] { padding-inline-start: 1.8em; padding-inline-end: 0; }
+ul[dir="ltr"], ol[dir="ltr"] { padding-inline-start: 1.8em; padding-inline-end: 0; }
 code {
   font-family: "Ubuntu Sans Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace;
   font-size: 0.9em;
@@ -317,7 +385,7 @@ blockquote {
   color: var(--muted);
   border-inline-start: 4px solid var(--blockquote-border);
 }
-blockquote.alert { color: var(--fg); border-radius: 0 6px 6px 0; padding: 0.6em 1em; background: var(--code-bg); }
+blockquote.alert { color: var(--fg); border-radius: 6px; padding: 0.6em 1em; background: var(--code-bg); }
 blockquote.alert .alert-title { font-weight: 600; margin: 0 0 0.3em; }
 blockquote.alert-note { border-inline-start-color: #0969da; }
 blockquote.alert-note .alert-title { color: #0969da; }
@@ -329,8 +397,8 @@ blockquote.alert-warning { border-inline-start-color: #9a6700; }
 blockquote.alert-warning .alert-title { color: #d29922; }
 blockquote.alert-caution { border-inline-start-color: #cf222e; }
 blockquote.alert-caution .alert-title { color: #cf222e; }
-li.task-item { list-style: none; margin-left: -1.3em; }
-li.task-item input[type="checkbox"] { margin-right: 0.45em; transform: scale(1.1); vertical-align: middle; }
+li.task-item { list-style: none; margin-inline-start: -1.3em; }
+li.task-item input[type="checkbox"] { margin-inline-end: 0.45em; transform: scale(1.1); vertical-align: middle; }
 table {
   border-collapse: collapse;
   width: 100%;
@@ -442,7 +510,7 @@ document.addEventListener("DOMContentLoaded", function() {{
 </style>
 </head>
 <body>
-<main>
+<main id="doc-root">
 {body_html}
 </main>
 <script>
@@ -454,6 +522,25 @@ function copyCode(btn) {{
     setTimeout(function() {{ btn.textContent = 'Copy'; }}, 1500);
   }});
 }}
+function setDocDirection(mode) {{
+  var root = document.getElementById('doc-root');
+  if (!root) return;
+  var blocks = root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,ul,ol,blockquote,table,td,th');
+  if (mode === 'auto') {{
+    root.removeAttribute('dir');
+    blocks.forEach(function(el) {{
+      if (el.dataset.autoDir) el.setAttribute('dir', el.dataset.autoDir);
+    }});
+  }} else {{
+    root.setAttribute('dir', mode);
+    blocks.forEach(function(el) {{
+      if (!el.dataset.autoDir && el.hasAttribute('dir')) {{
+        el.dataset.autoDir = el.getAttribute('dir');
+      }}
+      el.setAttribute('dir', mode);
+    }});
+  }}
+}}
 </script>
 {katex_script}
 {mermaid_script}
@@ -463,9 +550,12 @@ function copyCode(btn) {{
 
 
 class MarkdownViewerWindow(Gtk.ApplicationWindow):
+    DIR_MODES = ("auto", "rtl", "ltr")
+
     def __init__(self, app, file_path):
         super().__init__(application=app)
         self.file_path = os.path.abspath(file_path)
+        self.dir_index = 0
         self.set_default_size(980, 780)
 
         header = Gtk.HeaderBar()
@@ -478,6 +568,11 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         edit_btn.set_tooltip_text("Open in text editor")
         edit_btn.connect("clicked", self.on_edit)
         header.pack_end(edit_btn)
+
+        self.dir_btn = Gtk.Button(label="Auto")
+        self.dir_btn.set_tooltip_text("Text direction: Auto / RTL / LTR")
+        self.dir_btn.connect("clicked", self.on_toggle_dir)
+        header.pack_end(self.dir_btn)
 
         print_btn = Gtk.Button.new_from_icon_name("printer-symbolic", Gtk.IconSize.BUTTON)
         print_btn.set_tooltip_text("Print / Export PDF")
@@ -498,6 +593,7 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         settings = self.webview.get_settings()
         settings.set_allow_file_access_from_file_urls(True)
         settings.set_enable_javascript(True)
+        self.webview.connect("load-changed", self.on_load_changed)
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.add(self.webview)
@@ -513,6 +609,17 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         doc_html = build_html(self.file_path)
         base_uri = GLib.filename_to_uri(os.path.dirname(self.file_path)) + "/"
         self.webview.load_html(doc_html, base_uri)
+
+    def on_load_changed(self, _view, event):
+        if event == WebKit2.LoadEvent.FINISHED and self.dir_index != 0:
+            mode = self.DIR_MODES[self.dir_index]
+            self.webview.evaluate_javascript(f"setDocDirection('{mode}');", -1, None, None, None, None)
+
+    def on_toggle_dir(self, _btn):
+        self.dir_index = (self.dir_index + 1) % len(self.DIR_MODES)
+        mode = self.DIR_MODES[self.dir_index]
+        self.dir_btn.set_label(mode.upper() if mode != "auto" else "Auto")
+        self.webview.evaluate_javascript(f"setDocDirection('{mode}');", -1, None, None, None, None)
 
     def on_file_changed(self, _monitor, _file, _other, event_type):
         if event_type in (Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED):
