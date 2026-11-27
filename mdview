@@ -694,6 +694,7 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         self.theme_index = 0
         self.editors = detect_available_editors()
         self.selected_editor = self.editors[0]
+        self.last_print_settings = None
         self.monitor = None
         self.set_default_size(1000, 800)
 
@@ -894,14 +895,21 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
 
     def on_print(self, _btn):
         op = WebKit2.PrintOperation.new(self.webview)
-        settings = Gtk.PrintSettings()
-        base_name = os.path.splitext(os.path.basename(self.file_path))[0]
-        out_pdf = os.path.join(os.path.dirname(self.file_path), f"{base_name}.pdf")
-        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
-        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_BASENAME, base_name)
-        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, GLib.filename_to_uri(out_pdf))
+        if self.last_print_settings is not None:
+            settings = self.last_print_settings
+        else:
+            settings = Gtk.PrintSettings()
+            out_dir = os.path.dirname(self.file_path)
+            base_name = os.path.splitext(os.path.basename(self.file_path))[0]
+            out_pdf = os.path.join(out_dir, f"{base_name}.pdf")
+            settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
+            settings.set(Gtk.PRINT_SETTINGS_OUTPUT_DIR, GLib.filename_to_uri(out_dir))
+            settings.set(Gtk.PRINT_SETTINGS_OUTPUT_BASENAME, base_name)
+            settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, GLib.filename_to_uri(out_pdf))
         op.set_print_settings(settings)
-        op.run_dialog(self)
+        res = op.run_dialog(self)
+        if res == WebKit2.PrintOperationResponse.PRINT:
+            self.last_print_settings = op.get_print_settings()
 
     def on_edit(self, _btn):
         subprocess.Popen([*self.selected_editor[1], self.file_path])
