@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""Fast, single-pane native Markdown viewer using GTK3 + WebKit2."""
+
+import base64
+import glob
+import html
+import os
+import re
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+from gi.repository import Gio, GLib, Gtk, WebKit2  # noqa: E402
+
+from markdown_it import MarkdownIt  # noqa: E402
+from pygments import highlight  # noqa: E402
+from pygments.formatters import HtmlFormatter  # noqa: E402
+from pygments.lexers import get_lexer_by_name, TextLexer  # noqa: E402
+from pygments.util import ClassNotFound  # noqa: E402
+
+
+def find_asset_dir(subpath, check_file):
+    patterns = [
+        os.path.expanduser(f"~/.local/share/mdview/assets/{subpath}"),
+        f"/usr/local/share/mdview/assets/{subpath}",
+        os.path.expanduser(f"~/.vscode/extensions/shd101wyy.markdown-preview-enhanced-*/crossnote/dependencies/{subpath}"),
+    ]
+    for pat in patterns:
+        matches = sorted(glob.glob(pat))
+        if matches and os.path.isfile(os.path.join(matches[-1], check_file)):
+            return matches[-1]
+    return None
+
+
+def render_fence(_renderer, tokens, idx, _options, _env):
+    token = tokens[idx]
+    code = token.content
+    lang = token.info.strip().split()[0] if token.info.strip() else ""
+    lang_clean = lang.lower()
+    if lang_clean == "mermaid":
+        return f'<div class="mermaid">{html.escape(code)}</div>\n'
+    try:
+        lexer = get_lexer_by_name(lang_clean, stripall=False) if lang_clean else TextLexer()
+    except ClassNotFound:
+        lexer = TextLexer()
+    formatter = HtmlFormatter(nowrap=True)
+    highlighted = highlight(code, lexer, formatter)
+    lang_label = html.escape(lang) if lang else ""
+    badge = f'<span class="code-lang">{lang_label}</span>' if lang_label else ""
+    return (
+        f'<div class="code-wrap">{badge}'
+        f'<button class="copy-btn" onclick="copyCode(this)">Copy</button>'
+        f'<pre class="highlight"><code>{highlighted}</code></pre></div>\n'
+    )
+
+
+def strip_frontmatter(text):
+    m = re.match(r"^\ufeff?---\r?\n([\s\S]*?)\r?\n---\r?\n?", text)
+    if not m:
+        return text, ""
+    raw_fm = m.group(1).strip()
+    rest = text[m.end():]
+    if not raw_fm:
+        return rest, ""
+    rows = []
+    for line in raw_fm.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            rows.append(f"<tr><th>{html.escape(k.strip())}</th><td>{html.escape(v.strip())}</td></tr>")
+    fm_html = f'<details class="frontmatter"><summary>Metadata</summary><table>{"".join(rows)}</table></details>' if rows else ""
+    return rest, fm_html
+
+
+def protect_math(text):
+    """Extract LaTeX math outside code blocks/inline code so markdown-it doesn't alter it."""
+    placeholders = []
+
+    def store(val, display=False):
+        idx = len(placeholders)
+        placeholders.append((val, display))
+        return f"@@MATH_TOKEN_{idx}@@"
+
+    code_spans = []
+
+    def save_code(m):
+        idx = len(code_spans)
+        code_spans.append(m.group(0))
+        return f"@@CODE_SPAN_{idx}@@"
+
+    text = re.sub(r"```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`", save_code, text)
+
+    text = re.sub(r"\$\$([\s\S]+?)\$\$", lambda m: store(m.group(1), True), text)
+    text = re.sub(r"\\\[([\s\S]+?)\\\]", lambda m: store(m.group(1), True), text)
+    text = re.sub(r"(?<!\\)\$([^\s$](?:[^$\n]*?[^\s$\\])?)(?<!\\)\$", lambda m: store(m.group(1), False), text)
+    text = re.sub(r"\\\((.+?)\\\)", lambda m: store(m.group(1), False), text)
+
+    for i, span in enumerate(code_spans):
+        text = text.replace(f"@@CODE_SPAN_{i}@@", span)
+
+    return text, placeholders
+
+
+def restore_math(rendered_html, placeholders):
+    for i, (expr, display) in enumerate(placeholders):
+        escaped = html.escape(expr)
+        b64 = base64.b64encode(expr.encode("utf-8")).decode("ascii")
+        if display:
+            rep = f'<div class="math-display" dir="ltr" data-math="{b64}">\\[{escaped}\\]</div>'
+        else:
+            rep = f'<span class="math-inline" dir="ltr" data-math="{b64}">\\({escaped}\\)</span>'
+        rendered_html = rendered_html.replace(f"@@MATH_TOKEN_{i}@@", rep)
+    return rendered_html
+
+
+def process_footnotes(text):
+    """Extract [^id]: definition blocks and replace [^id] references."""
+    defs = {}
+
+    def collect(m):
+        fid = m.group(1)
+        defs[fid] = m.group(2).strip()
+        return ""
+
+    text = re.sub(r"(?m)^\[\^([^\]]+)\]:\s*(.+(?:\n(?: {2,}|\t).+)*)", collect, text)
+    if not defs:
+        return text, ""
+
+    order = []
+
+    def replace_ref(m):
+        fid = m.group(1)
+        if fid not in defs:
+            return m.group(0)
+        if fid not in order:
+            order.append(fid)
+        num = order.index(fid) + 1
+        return f'<sup class="fn-ref"><a href="#fn-{html.escape(fid)}" id="fnref-{html.escape(fid)}">[{num}]</a></sup>'
+
+    text = re.sub(r"\[\^([^\]]+)\]", replace_ref, text)
+    if not order:
+        return text, ""
+
+    items = []
+    for fid in order:
+        safe_id = html.escape(fid)
+        items.append(
+            f'<li id="fn-{safe_id}">{html.escape(defs[fid])} '
+            f'<a href="#fnref-{safe_id}" class="fn-back">↩</a></li>'
+        )
+    fn_html = f'<section class="footnotes"><hr><ol>{"".join(items)}</ol></section>'
+    return text, fn_html
+
+
+def postprocess_html(rendered):
+    rendered = re.sub(
+        r"<li>(\s*)\[ \]\s+",
+        r'<li class="task-item">\1<input type="checkbox" disabled> ',
+        rendered,
+    )
+    rendered = re.sub(
+        r"<li>(\s*)\[[xX]\]\s+",
+        r'<li class="task-item">\1<input type="checkbox" checked disabled> ',
+        rendered,
+    )
+
+    parts = re.split(r"(<(?:pre|code)\b[^>]*>[\s\S]*?</(?:pre|code)>)", rendered)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"==([^=\n]+)==", r"<mark>\1</mark>", parts[i])
+    rendered = "".join(parts)
+
+    def alert_repl(m):
+        kind = m.group(1).lower()
+        title = m.group(1).title()
+        rest = m.group(2).strip()
+        return f'<blockquote class="alert alert-{kind}"><p class="alert-title">{title}</p><p>{rest}'
+
+    rendered = re.sub(
+        r"<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*/?>|\s)*([\s\S]*?)",
+        alert_repl,
+        rendered,
+    )
+
+    # Apply dir="auto" per block element so mixed LTR/RTL documents align each block naturally
+    rendered = re.sub(
+        r"<(h[1-6]|p|li|blockquote|td|th)(\b[^>]*)>",
+        lambda m: m.group(0) if "dir=" in m.group(2) else f'<{m.group(1)}{m.group(2)} dir="auto">',
+        rendered,
+    )
+    return rendered
+
+
+def render_markdown(md_text):
+    md_text, fm_html = strip_frontmatter(md_text)
+    md_text, fn_html = process_footnotes(md_text)
+    protected, placeholders = protect_math(md_text)
+
+    md = MarkdownIt("commonmark", {"html": True, "linkify": True, "typographer": False})
+    md.enable(["table", "strikethrough"])
+    md.add_render_rule("fence", render_fence)
+    body = md.render(protected)
+    body = postprocess_html(body)
+    body = restore_math(body, placeholders)
+    return fm_html + body + fn_html
+
+
+CSS = """
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --muted: #656d76;
+  --border: #d0d7de;
+  --code-bg: #f6f8fa;
+  --blockquote-border: #d0d7de;
+  --link: #0969da;
+  --table-alt: #f6f8fa;
+  --mark-bg: #fff8c5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #8b949e;
+    --border: #30363d;
+    --code-bg: #161b22;
+    --blockquote-border: #3b434b;
+    --link: #58a6ff;
+    --table-alt: #161b22;
+    --mark-bg: #4d3800;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 28px 24px 64px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Ubuntu", sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+}
+main {
+  max-width: 900px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, h5, h6 {
+  margin-top: 1.4em;
+  margin-bottom: 0.6em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+h1 { font-size: 1.9em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
+h2 { font-size: 1.45em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }
+h3 { font-size: 1.2em; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+mark { background: var(--mark-bg); color: inherit; padding: 0.05em 0.25em; border-radius: 3px; }
+code {
+  font-family: "Ubuntu Sans Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  font-size: 0.9em;
+  background: var(--code-bg);
+  padding: 0.15em 0.4em;
+  border-radius: 5px;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.code-wrap {
+  position: relative;
+  margin: 1em 0;
+  direction: ltr;
+}
+.code-lang {
+  position: absolute;
+  top: 7px;
+  right: 60px;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: monospace;
+  text-transform: uppercase;
+  user-select: none;
+}
+.copy-btn {
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.75;
+}
+.copy-btn:hover { opacity: 1; color: var(--fg); }
+pre.highlight {
+  margin: 0;
+  padding: 16px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+  direction: ltr;
+  text-align: left;
+  line-height: 1.5;
+}
+pre.highlight code {
+  background: transparent;
+  padding: 0;
+  font-size: 0.88em;
+}
+blockquote {
+  margin: 1em 0;
+  padding: 0.3em 1em;
+  color: var(--muted);
+  border-inline-start: 4px solid var(--blockquote-border);
+}
+blockquote.alert { color: var(--fg); border-radius: 0 6px 6px 0; padding: 0.6em 1em; background: var(--code-bg); }
+blockquote.alert .alert-title { font-weight: 600; margin: 0 0 0.3em; }
+blockquote.alert-note { border-inline-start-color: #0969da; }
+blockquote.alert-note .alert-title { color: #0969da; }
+blockquote.alert-tip { border-inline-start-color: #1a7f37; }
+blockquote.alert-tip .alert-title { color: #1a7f37; }
+blockquote.alert-important { border-inline-start-color: #8250df; }
+blockquote.alert-important .alert-title { color: #8250df; }
+blockquote.alert-warning { border-inline-start-color: #9a6700; }
+blockquote.alert-warning .alert-title { color: #d29922; }
+blockquote.alert-caution { border-inline-start-color: #cf222e; }
+blockquote.alert-caution .alert-title { color: #cf222e; }
+li.task-item { list-style: none; margin-left: -1.3em; }
+li.task-item input[type="checkbox"] { margin-right: 0.45em; transform: scale(1.1); vertical-align: middle; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1em 0;
+  overflow-x: auto;
+  display: block;
+}
+th, td {
+  border: 1px solid var(--border);
+  padding: 8px 12px;
+}
+tr:nth-child(even) { background: var(--table-alt); }
+hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.8em 0;
+}
+img { max-width: 100%; height: auto; border-radius: 6px; }
+details.frontmatter {
+  margin-bottom: 1.2em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: var(--code-bg);
+}
+details.frontmatter summary { cursor: pointer; font-size: 0.9em; color: var(--muted); font-weight: 600; }
+.mermaid { text-align: center; margin: 1.2em 0; overflow-x: auto; direction: ltr; }
+.mermaid svg { max-width: 100%; height: auto; }
+.footnotes { font-size: 0.9em; color: var(--muted); margin-top: 2em; }
+.math-display {
+  overflow-x: auto;
+  padding: 0.4em 0;
+  text-align: center;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.math-inline {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+@media print {
+  .copy-btn { display: none; }
+}
+"""
+
+
+def build_html(file_path):
+    with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        content = f.read()
+
+    body_html = render_markdown(content)
+    pygments_light = HtmlFormatter(style="default").get_style_defs(".highlight")
+    pygments_dark = HtmlFormatter(style="monokai").get_style_defs(".highlight")
+
+    katex_dir = find_asset_dir("katex", "katex.min.js")
+    katex_head = ""
+    katex_script = ""
+    if katex_dir:
+        katex_uri = GLib.filename_to_uri(katex_dir)
+        katex_head = f'<link rel="stylesheet" href="{katex_uri}/katex.min.css">'
+        katex_script = f"""
+<script src="{katex_uri}/katex.min.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", function() {{
+  if (typeof katex !== "undefined") {{
+    document.querySelectorAll("[data-math]").forEach(function(el) {{
+      try {{
+        var raw = el.getAttribute("data-math");
+        var bytes = Uint8Array.from(atob(raw), function(c) {{ return c.charCodeAt(0); }});
+        var expr = new TextDecoder().decode(bytes);
+        katex.render(expr, el, {{
+          displayMode: el.classList.contains("math-display"),
+          throwOnError: false
+        }});
+      }} catch (e) {{}}
+    }});
+  }}
+}});
+</script>
+"""
+
+    mermaid_dir = find_asset_dir("mermaid", "mermaid.min.js")
+    mermaid_script = ""
+    if mermaid_dir:
+        mermaid_uri = GLib.filename_to_uri(mermaid_dir)
+        mermaid_script = f"""
+<script src="{mermaid_uri}/mermaid.min.js"></script>
+<script>
+document.addEventListener("DOMContentLoaded", function() {{
+  if (typeof mermaid !== "undefined") {{
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    mermaid.initialize({{ startOnLoad: true, theme: dark ? 'dark' : 'default', flowchart: {{ htmlLabels: false, useMaxWidth: true }} }});
+  }}
+}});
+</script>
+"""
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+{katex_head}
+<style>
+{CSS}
+{pygments_light}
+@media (prefers-color-scheme: dark) {{
+  {pygments_dark}
+}}
+</style>
+</head>
+<body>
+<main>
+{body_html}
+</main>
+<script>
+function copyCode(btn) {{
+  var pre = btn.parentElement.querySelector('pre');
+  if (!pre) return;
+  navigator.clipboard.writeText(pre.innerText).then(function() {{
+    btn.textContent = 'Copied!';
+    setTimeout(function() {{ btn.textContent = 'Copy'; }}, 1500);
+  }});
+}}
+</script>
+{katex_script}
+{mermaid_script}
+</body>
+</html>
+"""
+
+
+class MarkdownViewerWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, file_path):
+        super().__init__(application=app)
+        self.file_path = os.path.abspath(file_path)
+        self.set_default_size(980, 780)
+
+        header = Gtk.HeaderBar()
+        header.set_show_close_button(True)
+        header.set_title(os.path.basename(self.file_path))
+        header.set_subtitle(os.path.dirname(self.file_path))
+        self.set_titlebar(header)
+
+        edit_btn = Gtk.Button(label="Edit")
+        edit_btn.set_tooltip_text("Open in text editor")
+        edit_btn.connect("clicked", self.on_edit)
+        header.pack_end(edit_btn)
+
+        print_btn = Gtk.Button.new_from_icon_name("printer-symbolic", Gtk.IconSize.BUTTON)
+        print_btn.set_tooltip_text("Print / Export PDF")
+        print_btn.connect("clicked", self.on_print)
+        header.pack_end(print_btn)
+
+        zoom_in = Gtk.Button.new_from_icon_name("zoom-in-symbolic", Gtk.IconSize.BUTTON)
+        zoom_in.set_tooltip_text("Zoom in")
+        zoom_in.connect("clicked", lambda *_: self.adjust_zoom(0.1))
+        header.pack_end(zoom_in)
+
+        zoom_out = Gtk.Button.new_from_icon_name("zoom-out-symbolic", Gtk.IconSize.BUTTON)
+        zoom_out.set_tooltip_text("Zoom out")
+        zoom_out.connect("clicked", lambda *_: self.adjust_zoom(-0.1))
+        header.pack_end(zoom_out)
+
+        self.webview = WebKit2.WebView()
+        settings = self.webview.get_settings()
+        settings.set_allow_file_access_from_file_urls(True)
+        settings.set_enable_javascript(True)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.add(self.webview)
+        self.add(scrolled)
+
+        self.load_file()
+
+        gfile = Gio.File.new_for_path(self.file_path)
+        self.monitor = gfile.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.monitor.connect("changed", self.on_file_changed)
+
+    def load_file(self):
+        doc_html = build_html(self.file_path)
+        base_uri = GLib.filename_to_uri(os.path.dirname(self.file_path)) + "/"
+        self.webview.load_html(doc_html, base_uri)
+
+    def on_file_changed(self, _monitor, _file, _other, event_type):
+        if event_type in (Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED):
+            GLib.idle_add(self.load_file)
+
+    def adjust_zoom(self, delta):
+        z = max(0.6, min(2.5, self.webview.get_zoom_level() + delta))
+        self.webview.set_zoom_level(z)
+
+    def on_print(self, _btn):
+        op = WebKit2.PrintOperation.new(self.webview)
+        op.run_dialog(self)
+
+    def on_edit(self, _btn):
+        subprocess.Popen(["gnome-text-editor", self.file_path])
+
+
+class MarkdownViewerApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="local.quick.MarkdownViewer", flags=Gio.ApplicationFlags.HANDLES_OPEN)
+
+    def do_open(self, files, _n_files, _hint):
+        for f in files:
+            path = f.get_path()
+            if path:
+                win = MarkdownViewerWindow(self, path)
+                win.show_all()
+
+    def do_activate(self):
+        dialog = Gtk.FileChooserDialog(
+            title="Open Markdown File",
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        filt = Gtk.FileFilter()
+        filt.set_name("Markdown files")
+        filt.add_pattern("*.md")
+        filt.add_pattern("*.markdown")
+        dialog.add_filter(filt)
+        if dialog.run() == Gtk.ResponseType.OK:
+            win = MarkdownViewerWindow(self, dialog.get_filename())
+            win.show_all()
+        dialog.destroy()
+
+
+if __name__ == "__main__":
+    app = MarkdownViewerApp()
+    sys.exit(app.run(sys.argv))

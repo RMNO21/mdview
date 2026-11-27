@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Markdown Viewer
+Comment=Fast single-pane Markdown, LaTeX & Mermaid reader
+Exec=/home/kali/.local/bin/mdview %F
+Icon=text-x-markdown
+Terminal=false
+Type=Application
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
