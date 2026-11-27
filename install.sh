@@ -43,19 +43,26 @@ if command -v curl >/dev/null 2>&1; then
   fi
 fi
 
-# 3. Install executable and desktop entry
-mkdir -p "${BIN_DIR}" "${APP_DIR}"
+# 3. Install executable, icon, and desktop entry
+ICON_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}"
 install -m 755 "${SCRIPT_DIR}/mdview" "${BIN_DIR}/mdview"
-sed "s|Exec=.*|Exec=${BIN_DIR}/mdview %F|" "${SCRIPT_DIR}/mdview.desktop" > "${APP_DIR}/mdview.desktop"
+install -m 644 "${SCRIPT_DIR}/assets/mdview.svg" "${ICON_DIR}/mdview.svg"
+install -m 644 "${SCRIPT_DIR}/assets/mdview.svg" "${ICON_DIR}/io.github.rmno21.mdview.svg"
+sed "s|Exec=.*|Exec=${BIN_DIR}/mdview %F|" "${SCRIPT_DIR}/mdview.desktop" > "${APP_DIR}/io.github.rmno21.mdview.desktop"
+rm -f "${APP_DIR}/mdview.desktop"
 
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${APP_DIR}" || true
 fi
 
 # 4. Set as default Markdown viewer
 if command -v xdg-mime >/dev/null 2>&1; then
-  xdg-mime default mdview.desktop text/markdown
-  xdg-mime default mdview.desktop text/x-markdown
+  xdg-mime default io.github.rmno21.mdview.desktop text/markdown
+  xdg-mime default io.github.rmno21.mdview.desktop text/x-markdown
 fi
 
 echo "Done! Double-click any .md file or run: mdview path/to/file.md"

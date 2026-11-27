@@ -689,6 +689,7 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
 
     def __init__(self, app, file_path):
         super().__init__(application=app)
+        self.set_icon_name("mdview")
         self.file_path = os.path.abspath(file_path)
         self.dir_index = 0
         self.theme_index = 0
@@ -973,7 +974,7 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
 class MarkdownViewerApp(Gtk.Application):
     def __init__(self):
         super().__init__(
-            application_id="local.quick.MarkdownViewer",
+            application_id="io.github.rmno21.mdview",
             flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.NON_UNIQUE,
         )
 

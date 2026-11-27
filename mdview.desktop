@@ -2,7 +2,8 @@
 Name=Markdown Viewer
 Comment=Fast single-pane Markdown, LaTeX & Mermaid reader
 Exec=/home/kali/.local/bin/mdview %F
-Icon=text-x-markdown
+Icon=mdview
+StartupWMClass=io.github.rmno21.mdview
 Terminal=false
 Type=Application
 Categories=Utility;TextEditor;
