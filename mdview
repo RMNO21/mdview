@@ -672,6 +672,13 @@ document.addEventListener('DOMContentLoaded', function() {{
     }});
   }});
 }});
+window.addEventListener('wheel', function(e) {{
+  if (e.ctrlKey) {{
+    e.preventDefault();
+    var factor = Math.exp(-e.deltaY * 0.0025);
+    setZoomLevel(window.__mdviewZoom * factor);
+  }}
+}}, {{ passive: false }});
 </script>
 {katex_script}
 {mermaid_script}
@@ -814,23 +821,10 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         settings.set_enable_smooth_scrolling(True)
         self.webview.connect("load-changed", self.on_load_changed)
         self.webview.connect("decide-policy", self.on_decide_policy)
-        self.webview.add_events(
-            Gdk.EventMask.SCROLL_MASK
-            | Gdk.EventMask.SMOOTH_SCROLL_MASK
-            | Gdk.EventMask.TOUCHPAD_GESTURE_MASK
-        )
-        self.add_events(Gdk.EventMask.TOUCHPAD_GESTURE_MASK)
-        self.webview.connect("scroll-event", self.on_scroll_event)
 
-        self._pinch_base_zoom = 1.0
-        self.zoom_gesture = Gtk.GestureZoom.new(self)
-        self.zoom_gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        self.zoom_gesture.connect("begin", self.on_pinch_begin)
-        self.zoom_gesture.connect("scale-changed", self.on_pinch_scale)
-
-        self.webview.set_hexpand(True)
-        self.webview.set_vexpand(True)
-        vbox.pack_start(self.webview, True, True, 0)
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.add(self.webview)
+        vbox.pack_start(scrolled, True, True, 0)
 
         # Drag & Drop
         self.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
@@ -937,29 +931,6 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
 
     def adjust_zoom(self, delta):
         self.set_zoom_preserving_scroll(self.zoom_level + delta)
-
-    def on_scroll_event(self, _widget, event):
-        if not (event.state & Gdk.ModifierType.CONTROL_MASK):
-            return False
-        if event.direction == Gdk.ScrollDirection.SMOOTH:
-            _ok, _dx, dy = event.get_scroll_deltas()
-            if abs(dy) > 0.001:
-                self.adjust_zoom(-dy * 0.06)
-            return True
-        if event.direction == Gdk.ScrollDirection.UP:
-            self.adjust_zoom(0.08)
-            return True
-        if event.direction == Gdk.ScrollDirection.DOWN:
-            self.adjust_zoom(-0.08)
-            return True
-        return False
-
-    def on_pinch_begin(self, gesture, _seq):
-        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        self._pinch_base_zoom = self.zoom_level
-
-    def on_pinch_scale(self, _gesture, scale):
-        self.set_zoom_preserving_scroll(self._pinch_base_zoom * scale)
 
     def on_print(self, _btn):
         op = WebKit2.PrintOperation.new(self.webview)
