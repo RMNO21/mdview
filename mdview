@@ -640,25 +640,33 @@ function setThemeMode(mode) {{
   }}
 }}
 window.__mdviewZoom = 1.0;
-window.__mdviewPendingZoom = null;
-window.__mdviewZoomRaf = 0;
+window.__mdviewCommittedZoom = 1.0;
+window.__mdviewCommitTimer = 0;
 window.__mdviewAnchor = null;
-window.__mdviewAnchorTimer = 0;
+window.__mdviewAnchorY = 0;
 
-function applyZoomFrame() {{
-  window.__mdviewZoomRaf = 0;
-  if (window.__mdviewPendingZoom === null) return;
-  var z = window.__mdviewPendingZoom;
-  window.__mdviewPendingZoom = null;
+function getZoomAnchor() {{
   var root = document.getElementById('doc-root');
-  if (!root) return;
+  if (!root) return null;
   if (!window.__mdviewAnchor || !root.contains(window.__mdviewAnchor)) {{
-    var el = document.elementFromPoint(window.innerWidth / 2, Math.min(120, window.innerHeight / 3));
+    var el = document.elementFromPoint(window.innerWidth / 2, Math.min(140, window.innerHeight / 3));
     window.__mdviewAnchor = (el && root.contains(el)) ? el : root.firstElementChild;
+    window.__mdviewAnchorY = window.__mdviewAnchor ? window.__mdviewAnchor.getBoundingClientRect().top : 0;
   }}
-  var anchor = window.__mdviewAnchor;
-  var yBefore = anchor ? anchor.getBoundingClientRect().top : 0;
+  return window.__mdviewAnchor;
+}}
+
+function commitZoom(targetZoom) {{
+  var z = Math.max(0.5, Math.min(3.0, targetZoom));
+  var root = document.getElementById('doc-root');
+  if (!root) return z;
+  var anchor = getZoomAnchor();
+  var yBefore = window.__mdviewAnchorY;
+  root.style.transform = '';
+  root.style.transformOrigin = '';
+  root.style.willChange = '';
   window.__mdviewZoom = z;
+  window.__mdviewCommittedZoom = z;
   document.body.style.zoom = String(z);
   if (anchor) {{
     var delta = anchor.getBoundingClientRect().top - yBefore;
@@ -666,18 +674,31 @@ function applyZoomFrame() {{
       window.scrollBy({{ top: delta, behavior: 'instant' }});
     }}
   }}
-  clearTimeout(window.__mdviewAnchorTimer);
-  window.__mdviewAnchorTimer = setTimeout(function() {{ window.__mdviewAnchor = null; }}, 250);
+  window.__mdviewAnchor = null;
+  return z;
+}}
+
+function previewZoom(targetZoom) {{
+  var z = Math.max(0.5, Math.min(3.0, targetZoom));
+  var root = document.getElementById('doc-root');
+  if (!root) return z;
+  getZoomAnchor();
+  window.__mdviewZoom = z;
+  var ratio = z / window.__mdviewCommittedZoom;
+  var originY = window.scrollY + window.innerHeight * 0.33;
+  root.style.willChange = 'transform';
+  root.style.transformOrigin = '50% ' + originY + 'px';
+  root.style.transform = 'scale(' + ratio + ')';
+  clearTimeout(window.__mdviewCommitTimer);
+  window.__mdviewCommitTimer = setTimeout(function() {{
+    commitZoom(window.__mdviewZoom);
+  }}, 180);
+  return z;
 }}
 
 function setZoomLevel(nextZoom) {{
-  var z = Math.max(0.5, Math.min(3.0, nextZoom));
-  window.__mdviewPendingZoom = z;
-  window.__mdviewZoom = z;
-  if (!window.__mdviewZoomRaf) {{
-    window.__mdviewZoomRaf = requestAnimationFrame(applyZoomFrame);
-  }}
-  return z;
+  clearTimeout(window.__mdviewCommitTimer);
+  return commitZoom(nextZoom);
 }}
 function closeLightbox() {{
   var lb = document.getElementById('lightbox');
@@ -696,9 +717,9 @@ document.addEventListener('DOMContentLoaded', function() {{
 window.addEventListener('wheel', function(e) {{
   if (e.ctrlKey) {{
     e.preventDefault();
-    var dy = Math.max(-40, Math.min(40, e.deltaY));
-    var factor = Math.exp(-dy * 0.008);
-    setZoomLevel(window.__mdviewZoom * factor);
+    var dy = Math.max(-50, Math.min(50, e.deltaY));
+    var factor = Math.exp(-dy * 0.01);
+    previewZoom(window.__mdviewZoom * factor);
   }}
 }}, {{ passive: false }});
 </script>
