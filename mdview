@@ -790,12 +790,20 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         settings = self.webview.get_settings()
         settings.set_allow_file_access_from_file_urls(True)
         settings.set_enable_javascript(True)
+        settings.set_enable_smooth_scrolling(True)
         self.webview.connect("load-changed", self.on_load_changed)
         self.webview.connect("decide-policy", self.on_decide_policy)
+        self.webview.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        self.webview.connect("scroll-event", self.on_scroll_event)
 
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.add(self.webview)
-        vbox.pack_start(scrolled, True, True, 0)
+        self._pinch_base_zoom = 1.0
+        self._pinch_scroll_ratio = 0.0
+        self.zoom_gesture = Gtk.GestureZoom.new(self.webview)
+        self.zoom_gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self.zoom_gesture.connect("begin", self.on_pinch_begin)
+        self.zoom_gesture.connect("scale-changed", self.on_pinch_scale)
+
+        vbox.pack_start(self.webview, True, True, 0)
 
         # Drag & Drop
         self.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
@@ -890,9 +898,71 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         if event_type in (Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED):
             GLib.idle_add(self.load_file)
 
+    def set_zoom_preserving_scroll(self, target_zoom):
+        z = max(0.5, min(3.0, target_zoom))
+
+        def on_ratio(view, res):
+            ratio = 0.0
+            try:
+                val = view.evaluate_javascript_finish(res)
+                if val is not None:
+                    ratio = float(val.to_double())
+            except Exception:
+                ratio = 0.0
+            view.set_zoom_level(z)
+            view.evaluate_javascript(
+                f"(function(){{var m=Math.max(1,document.documentElement.scrollHeight-window.innerHeight);window.scrollTo({{top:{ratio}*m,behavior:'instant'}});}})();",
+                -1, None, None, None, None
+            )
+
+        self.webview.evaluate_javascript(
+            "(function(){var m=Math.max(1,document.documentElement.scrollHeight-window.innerHeight);return window.scrollY/m;})();",
+            -1, None, None, None, on_ratio
+        )
+
     def adjust_zoom(self, delta):
-        z = max(0.6, min(2.5, self.webview.get_zoom_level() + delta))
+        self.set_zoom_preserving_scroll(self.webview.get_zoom_level() + delta)
+
+    def on_scroll_event(self, _widget, event):
+        if not (event.state & Gdk.ModifierType.CONTROL_MASK):
+            return False
+        if event.direction == Gdk.ScrollDirection.SMOOTH:
+            _ok, _dx, dy = event.get_scroll_deltas()
+            if abs(dy) > 0.001:
+                self.adjust_zoom(-dy * 0.08)
+            return True
+        if event.direction == Gdk.ScrollDirection.UP:
+            self.adjust_zoom(0.08)
+            return True
+        if event.direction == Gdk.ScrollDirection.DOWN:
+            self.adjust_zoom(-0.08)
+            return True
+        return False
+
+    def on_pinch_begin(self, _gesture, _seq):
+        self._pinch_base_zoom = self.webview.get_zoom_level()
+
+        def on_ratio(view, res):
+            try:
+                val = view.evaluate_javascript_finish(res)
+                if val is not None:
+                    self._pinch_scroll_ratio = float(val.to_double())
+            except Exception:
+                self._pinch_scroll_ratio = 0.0
+
+        self.webview.evaluate_javascript(
+            "(function(){var m=Math.max(1,document.documentElement.scrollHeight-window.innerHeight);return window.scrollY/m;})();",
+            -1, None, None, None, on_ratio
+        )
+
+    def on_pinch_scale(self, _gesture, scale):
+        z = max(0.5, min(3.0, self._pinch_base_zoom * scale))
         self.webview.set_zoom_level(z)
+        r = self._pinch_scroll_ratio
+        self.webview.evaluate_javascript(
+            f"(function(){{var m=Math.max(1,document.documentElement.scrollHeight-window.innerHeight);window.scrollTo({{top:{r}*m,behavior:'instant'}});}})();",
+            -1, None, None, None, None
+        )
 
     def on_print(self, _btn):
         op = WebKit2.PrintOperation.new(self.webview)
@@ -954,7 +1024,7 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
             self.adjust_zoom(-0.1)
             return True
         if kl in ("0", "kp_0"):
-            self.webview.set_zoom_level(1.0)
+            self.set_zoom_preserving_scroll(1.0)
             return True
         if kl == "p":
             self.on_print(None)
