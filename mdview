@@ -640,21 +640,42 @@ function setThemeMode(mode) {{
   }}
 }}
 window.__mdviewZoom = 1.0;
-function setZoomLevel(nextZoom) {{
-  var z = Math.max(0.5, Math.min(3.0, nextZoom));
+window.__mdviewPendingZoom = null;
+window.__mdviewZoomRaf = 0;
+window.__mdviewAnchor = null;
+window.__mdviewAnchorTimer = 0;
+
+function applyZoomFrame() {{
+  window.__mdviewZoomRaf = 0;
+  if (window.__mdviewPendingZoom === null) return;
+  var z = window.__mdviewPendingZoom;
+  window.__mdviewPendingZoom = null;
   var root = document.getElementById('doc-root');
-  if (!root) return z;
-  var anchor = document.elementFromPoint(window.innerWidth / 2, Math.min(120, window.innerHeight / 3));
-  if (!anchor || !root.contains(anchor)) anchor = root.firstElementChild;
+  if (!root) return;
+  if (!window.__mdviewAnchor || !root.contains(window.__mdviewAnchor)) {{
+    var el = document.elementFromPoint(window.innerWidth / 2, Math.min(120, window.innerHeight / 3));
+    window.__mdviewAnchor = (el && root.contains(el)) ? el : root.firstElementChild;
+  }}
+  var anchor = window.__mdviewAnchor;
   var yBefore = anchor ? anchor.getBoundingClientRect().top : 0;
   window.__mdviewZoom = z;
   document.body.style.zoom = String(z);
   if (anchor) {{
-    var yAfter = anchor.getBoundingClientRect().top;
-    var delta = yAfter - yBefore;
+    var delta = anchor.getBoundingClientRect().top - yBefore;
     if (Math.abs(delta) > 0.5) {{
       window.scrollBy({{ top: delta, behavior: 'instant' }});
     }}
+  }}
+  clearTimeout(window.__mdviewAnchorTimer);
+  window.__mdviewAnchorTimer = setTimeout(function() {{ window.__mdviewAnchor = null; }}, 250);
+}}
+
+function setZoomLevel(nextZoom) {{
+  var z = Math.max(0.5, Math.min(3.0, nextZoom));
+  window.__mdviewPendingZoom = z;
+  window.__mdviewZoom = z;
+  if (!window.__mdviewZoomRaf) {{
+    window.__mdviewZoomRaf = requestAnimationFrame(applyZoomFrame);
   }}
   return z;
 }}
@@ -675,7 +696,8 @@ document.addEventListener('DOMContentLoaded', function() {{
 window.addEventListener('wheel', function(e) {{
   if (e.ctrlKey) {{
     e.preventDefault();
-    var factor = Math.exp(-e.deltaY * 0.0025);
+    var dy = Math.max(-40, Math.min(40, e.deltaY));
+    var factor = Math.exp(-dy * 0.008);
     setZoomLevel(window.__mdviewZoom * factor);
   }}
 }}, {{ passive: false }});
