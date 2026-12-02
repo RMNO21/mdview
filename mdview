@@ -354,7 +354,7 @@ CSS = """
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  padding: 28px 24px 64px;
+  padding: 24px clamp(16px, 4%, 48px) 64px;
   background: var(--bg);
   color: var(--fg);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Vazirmatn", "Ubuntu", sans-serif;
@@ -362,7 +362,8 @@ body {
   line-height: 1.75;
 }
 main {
-  max-width: clamp(680px, 84vw, 1320px);
+  width: 100%;
+  max-width: 1120px;
   margin: 0 auto;
 }
 h1, h2, h3, h4, h5, h6 {
@@ -647,7 +648,7 @@ function setZoomLevel(nextZoom) {{
   if (!anchor || !root.contains(anchor)) anchor = root.firstElementChild;
   var yBefore = anchor ? anchor.getBoundingClientRect().top : 0;
   window.__mdviewZoom = z;
-  root.style.zoom = String(z);
+  document.body.style.zoom = String(z);
   if (anchor) {{
     var yAfter = anchor.getBoundingClientRect().top;
     var delta = yAfter - yBefore;
@@ -813,16 +814,22 @@ class MarkdownViewerWindow(Gtk.ApplicationWindow):
         settings.set_enable_smooth_scrolling(True)
         self.webview.connect("load-changed", self.on_load_changed)
         self.webview.connect("decide-policy", self.on_decide_policy)
-        self.webview.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        self.webview.add_events(
+            Gdk.EventMask.SCROLL_MASK
+            | Gdk.EventMask.SMOOTH_SCROLL_MASK
+            | Gdk.EventMask.TOUCHPAD_GESTURE_MASK
+        )
+        self.add_events(Gdk.EventMask.TOUCHPAD_GESTURE_MASK)
         self.webview.connect("scroll-event", self.on_scroll_event)
 
         self._pinch_base_zoom = 1.0
-        self._pinch_scroll_ratio = 0.0
-        self.zoom_gesture = Gtk.GestureZoom.new(self.webview)
+        self.zoom_gesture = Gtk.GestureZoom.new(self)
         self.zoom_gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         self.zoom_gesture.connect("begin", self.on_pinch_begin)
         self.zoom_gesture.connect("scale-changed", self.on_pinch_scale)
 
+        self.webview.set_hexpand(True)
+        self.webview.set_vexpand(True)
         vbox.pack_start(self.webview, True, True, 0)
 
         # Drag & Drop
